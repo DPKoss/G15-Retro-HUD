@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
@@ -109,9 +110,10 @@ debug_hid = false
 prefer_wifi = true
 ping_interval_sec = 10
 
+# address = "auto" : passerelle par défaut détectée dans la table de routage Windows
 [[hosts]]
 name = "Gateway"
-address = "192.168.1.1"
+address = "auto"
 
 [[hosts]]
 name = "Cloudflr"
@@ -122,6 +124,9 @@ name = "Google"
 address = "8.8.8.8"
 
 [weather]
+# Ville fixe (ex. "Lyon" ou "Lyon, FR") : prioritaire sur la géo-IP, coordonnées trouvées
+# une fois via le géocodage Open-Meteo. Laisser vide pour la détection automatique par IP.
+city = ""
 auto_detect_ip = true
 fallback_on_vpn = true
 fallback_city = "Lausanne"
@@ -147,11 +152,12 @@ class AppConfig:
     ping_interval_sec: float = 10.0
     hosts: list[tuple[str, str]] = field(
         default_factory=lambda: [
-            ("Gateway", "192.168.1.1"),
+            ("Gateway", "auto"),
             ("Cloudflr", "1.1.1.1"),
             ("Google", "8.8.8.8"),
         ]
     )
+    weather_city: str = ""
     auto_detect_ip: bool = True
     fallback_on_vpn: bool = True
     fallback_city: str = "Lausanne"
@@ -202,6 +208,7 @@ class ConfigManager:
                     cfg.hosts = parsed_hosts
 
             wth = raw.get("weather", {})
+            cfg.weather_city = str(wth.get("city", "") or "").strip()
             cfg.auto_detect_ip = bool(wth.get("auto_detect_ip", cfg.auto_detect_ip))
             cfg.fallback_on_vpn = bool(wth.get("fallback_on_vpn", cfg.fallback_on_vpn))
             cfg.fallback_city = str(wth.get("fallback_city", cfg.fallback_city))
@@ -629,6 +636,42 @@ def _get_best_route_ifname() -> Optional[str]:
     return None
 
 
+class _MibIpForwardRow(ctypes.Structure):
+    _fields_ = [
+        (name, ctypes.c_ulong)
+        for name in (
+            "dest", "mask", "policy", "next_hop", "if_index", "type", "proto", "age",
+            "next_hop_as", "metric1", "metric2", "metric3", "metric4", "metric5",
+        )
+    ]
+
+
+def get_default_gateway() -> Optional[str]:
+    """Passerelle IPv4 par défaut (route 0.0.0.0/0 de plus faible métrique avec un next-hop)
+    lue via iphlpapi.GetIpForwardTable. Les tunnels VPN (0/0 on-link ou 0/1 + 128/1) sont ignorés."""
+    try:
+        iphlp = ctypes.windll.iphlpapi
+        size = ctypes.c_ulong(0)
+        if iphlp.GetIpForwardTable(None, ctypes.byref(size), False) != 122:  # ERROR_INSUFFICIENT_BUFFER
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if iphlp.GetIpForwardTable(buf, ctypes.byref(size), False) != 0:
+            return None
+        count = ctypes.c_ulong.from_buffer(buf).value
+        rows = (_MibIpForwardRow * count).from_buffer(buf, ctypes.sizeof(ctypes.c_ulong))
+        best = min(
+            (r for r in rows if r.dest == 0 and r.mask == 0 and r.next_hop != 0),
+            key=lambda r: r.metric1,
+            default=None,
+        )
+        if best is None:
+            return None
+        # DWORD en ordre réseau : les octets en mémoire sont déjà dans l'ordre a.b.c.d
+        return socket.inet_ntoa(best.next_hop.to_bytes(4, "little"))
+    except Exception:
+        return None
+
+
 def inspect_network_interfaces(prefer_wifi: bool = True) -> tuple[Optional[str], str, str, bool]:
     """
     Identifie :
@@ -960,8 +1003,9 @@ class TelemetryHub:
         self._force_weather_event = threading.Event()
 
         # Météo (Géo-IP hors VPN, repli Lausanne 1000 sous VPN ou hors-ligne)
-        self.weather_city = self.cfg_mgr.get().fallback_city
+        self.weather_city = self.cfg_mgr.get().weather_city or self.cfg_mgr.get().fallback_city
         self.weather_is_fallback = True
+        self._geocode_cache: dict[str, Optional[tuple[str, float, float]]] = {}
         self.weather_temp_now: Optional[float] = None
         self.weather_code_now: int = 0
         self.weather_wind_now: float = 0.0
@@ -1145,6 +1189,11 @@ class TelemetryHub:
             hosts = self.cfg_mgr.get().hosts
             new_pings = {}
             for name, addr in hosts:
+                if addr.lower() == "auto":
+                    addr = get_default_gateway()
+                    if addr is None:
+                        new_pings[name] = None
+                        continue
                 new_pings[name] = self._ping_once(addr)
             self.pings = new_pings
             self._force_ping_event.wait(timeout=self.cfg_mgr.get().ping_interval_sec)
@@ -1177,11 +1226,44 @@ class TelemetryHub:
             except Exception:
                 pass
 
+        # Ville fixe configurée : prioritaire sur la géo-IP (qui peut localiser au POP du FAI)
+        if cfg.weather_city:
+            geo = self._geocode_city(cfg.weather_city)
+            if geo is not None:
+                return geo[0], geo[1], geo[2], False
+
         # Si VPN actif (et option activée) ou géo-IP indisponible -> Repli sur Lausanne 1000
         if (cfg.fallback_on_vpn and self.vpn_active) or not cfg.auto_detect_ip or not geo_city or geo_lat is None:
             return cfg.fallback_city, cfg.fallback_lat, cfg.fallback_lon, True
 
         return geo_city, geo_lat, geo_lon, False
+
+    def _geocode_city(self, query: str) -> Optional[tuple[str, float, float]]:
+        """'Ville' ou 'Ville, CC' (code pays ISO) -> (nom, lat, lon) via le géocodage Open-Meteo.
+        Résultat mis en cache par requête : un seul appel tant que la ville ne change pas."""
+        cache = self._geocode_cache
+        if query in cache:
+            return cache[query]
+        name, _, country = (part.strip() for part in query.partition(","))
+        params = {"name": name, "count": 1, "language": "fr", "format": "json"}
+        if len(country) == 2:
+            params["countryCode"] = country.upper()
+        try:
+            data = self._http_json(
+                "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(params),
+                timeout=4.0,
+            )
+            hit = (data.get("results") or [None])[0]
+            if not hit:
+                print(f"[MÉTÉO] Ville introuvable : {query!r} (repli sur la géo-IP / ville de secours)")
+                cache[query] = None
+                return None
+            result = (str(hit.get("name") or name), float(hit["latitude"]), float(hit["longitude"]))
+        except Exception as exc:
+            print(f"[MÉTÉO] Géocodage indisponible pour {query!r} : {exc}")
+            return None  # pas de cache : nouvel essai au prochain cycle
+        cache[query] = result
+        return result
 
     def _fetch_open_meteo(self, city: str, lat: float, lon: float, is_fallback: bool):
         url = (

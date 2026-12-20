@@ -74,7 +74,7 @@ pythonw g15_dashboard.py
 ```
 
 Au premier lancement, deux fichiers locaux (ignorés par Git) sont générés :
-* **`config.toml`** : FPS, priorité Wi-Fi/Ethernet, 3 hôtes à pinger, ville météo de repli sous VPN et délais plein écran. Rechargeable à chaud via clic droit sur le System Tray → **Recharger config.toml**.
+* **`config.toml`** : FPS, priorité Wi-Fi/Ethernet, 3 hôtes à pinger (`address = "auto"` = passerelle par défaut détectée automatiquement), ville météo fixe (`city = "Lyon"` ou `"Lyon, FR"`, prioritaire sur la géo-IP), ville météo de repli sous VPN et délais plein écran. Rechargeable à chaud via clic droit sur le System Tray → **Recharger config.toml**.
 * **`g15_keymap.json`** : mappage des 5 boutons (préconfiguré pour le **G15 v2**). Sur un **G15 v1** (`046d:c222`), utilisez clic droit → **Recalibrer les boutons** et suivez le LCD.
 
 ---
@@ -100,11 +100,12 @@ Au premier lancement, deux fichiers locaux (ignorés par Git) sont générés :
 
 ## Réseau & Confidentialité
 
-Le script n'intègre aucune télémétrie, aucun compte et n'envoie rien à son auteur. Il effectue toutefois trois types d'appels réseau automatiques en arrière-plan :
+Le script n'intègre aucune télémétrie, aucun compte et n'envoie rien à son auteur. Il effectue toutefois les appels réseau automatiques suivants en arrière-plan :
 
-* **Pings ICMP** toutes les `10 s` (`ping_interval_sec`) vers les 3 hôtes de `config.toml` (`192.168.1.1`, `1.1.1.1`, `8.8.8.8` par défaut).
+* **Pings ICMP** toutes les `10 s` (`ping_interval_sec`) vers les 3 hôtes de `config.toml` (passerelle par défaut détectée via `auto`, `1.1.1.1`, `8.8.8.8` par défaut).
 * **`https://ipwho.is/`** (repli `https://api.ipify.org`) toutes les `10 min` (`refresh_minutes`, ainsi qu'au changement d'état VPN ou via `PING!` / `MAJ`), avec l'en-tête `User-Agent: G15-HUD/0.2.0` : expose votre **IP publique** à ce service tiers pour afficher l'IP WAN (écran 6) et déterminer votre ville météo hors VPN (écran 7). *Note : cet appel reste effectué même sous VPN ou avec `auto_detect_ip = false` afin de rafraîchir l'IP publique de l'écran 6, tandis que la météo bascule alors sur la ville de repli définie dans `config.toml`.*
-* **`https://api.open-meteo.com/v1/forecast`** toutes les `10 min` avec uniquement des coordonnées latitude/longitude (issues de la géo-IP hors VPN, ou de `fallback_lat`/`fallback_lon` sous VPN ou si `auto_detect_ip = false`).
+* **`https://api.open-meteo.com/v1/forecast`** toutes les `10 min` avec uniquement des coordonnées latitude/longitude (issues de `city`, de la géo-IP hors VPN, ou de `fallback_lat`/`fallback_lon` sous VPN ou si `auto_detect_ip = false`).
+* **`https://geocoding-api.open-meteo.com/v1/search`** uniquement si `city` est renseigné : envoie le nom de cette ville une seule fois (résultat gardé en mémoire jusqu'au changement de ville ou au redémarrage).
 
 ---
 
