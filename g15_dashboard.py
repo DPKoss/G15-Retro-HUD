@@ -2936,7 +2936,14 @@ class G15App:
 
     @staticmethod
     def edit_config_file():
-        """Ouvre config.toml dans le Bloc-notes ; l'enregistrement est détecté et rechargé."""
+        """Ouvre config.toml dans l'éditeur associé à .toml (choix de l'utilisateur dans Windows),
+        ou dans le Bloc-notes si aucune application n'est associée. L'enregistrement est rechargé."""
+        if _has_file_association(CONFIG_FILE.suffix):
+            try:
+                os.startfile(str(CONFIG_FILE))
+                return
+            except OSError:
+                pass
         try:
             subprocess.Popen(["notepad.exe", str(CONFIG_FILE)])
         except OSError as exc:
@@ -3200,6 +3207,24 @@ class SettingsWindow:
             return
         if close:
             self.root.destroy()
+
+
+def _has_file_association(ext: str) -> bool:
+    """True si Windows associe une application à l'extension (choix utilisateur compris).
+    Sans ASSOCF_INIT_IGNOREUNKNOWN, une extension inconnue ouvrirait la boîte « Ouvrir avec »."""
+    try:
+        size = ctypes.c_ulong(0)
+        hr = ctypes.windll.shlwapi.AssocQueryStringW(
+            0x400,  # ASSOCF_INIT_IGNOREUNKNOWN
+            2,  # ASSOCSTR_EXECUTABLE
+            ext,
+            "open",
+            None,
+            ctypes.byref(size),
+        )
+        return hr in (0, 1) and size.value > 1  # S_OK / S_FALSE (taille seule demandée)
+    except Exception:
+        return False
 
 
 def make_app_icon() -> Image.Image:

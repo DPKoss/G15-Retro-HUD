@@ -74,7 +74,7 @@ pythonw g15_dashboard.py
 ```
 
 Au premier lancement, deux fichiers locaux (ignorés par Git) sont générés :
-* **`config.toml`** : FPS, priorité Wi-Fi/Ethernet, 3 hôtes à pinger (`address = "auto"` = passerelle par défaut détectée automatiquement), ville météo fixe (`city = "Lyon"` ou `"Lyon, FR"`, prioritaire sur la géo-IP), ville météo de repli sous VPN et délais plein écran. Clic droit sur le System Tray → **Réglages…** ouvre une fenêtre d'édition (Appliquer = enregistré et appliqué à chaud), **Modifier config.toml…** l'ouvre dans le Bloc-notes : chaque enregistrement est rechargé automatiquement (un fichier invalide est signalé sur le LCD et la configuration en cours est conservée).
+* **`config.toml`** : FPS, priorité Wi-Fi/Ethernet, 3 hôtes à pinger (`address = "auto"` = passerelle par défaut détectée automatiquement), ville météo fixe (`city = "Lyon"` ou `"Lyon, FR"`, prioritaire sur la géo-IP), ville météo de repli sous VPN et délais plein écran. Clic droit sur le System Tray → **Réglages…** ouvre une fenêtre d'édition (Appliquer = enregistré et appliqué à chaud), **Modifier config.toml…** l'ouvre dans votre éditeur `.toml` par défaut (Bloc-notes à défaut) : chaque enregistrement est rechargé automatiquement (un fichier invalide est signalé sur le LCD et la configuration en cours est conservée).
 * **`g15_keymap.json`** : mappage des 5 boutons (préconfiguré pour le **G15 v2**). Sur un **G15 v1** (`046d:c222`), utilisez clic droit → **Recalibrer les boutons** et suivez le LCD.
 
 ---
