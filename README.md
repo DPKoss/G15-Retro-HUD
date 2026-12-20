@@ -77,7 +77,7 @@ pythonw g15_dashboard.py
 
 Two local files (ignored by Git) are created on first run:
 * **`config.toml`**: FPS, Wi-Fi/Ethernet priority, 3 ping hosts, fallback weather city when on VPN, and fullscreen hide delays. Can be reloaded live via right-click on the System Tray icon -> **Recharger config.toml** *(Reload config.toml)*.
-* **`g15_keymap.json`**: 5-button layout (preconfigured for the **G15 v2**). On a **G15 v1** (`046d:c222`), right-click the System Tray icon -> **Recalibrer les boutons** *(Recalibrate buttons)* and follow the LCD prompts.
+* **`g15_keymap.json`**: 5-button layout, picked automatically for the detected model (**G15 v2** `046d:c227` or **G15 v1** `046d:c222`). If a button does not respond, right-click the System Tray icon -> **Recalibrer les boutons** *(Recalibrate buttons)* and follow the LCD prompts; a dead key can be left unassigned with **Passer ce bouton (calibrage)** *(Skip this button)*, and **Annuler le calibrage** *(Cancel calibration)* restores the previous layout.
 
 ---
 

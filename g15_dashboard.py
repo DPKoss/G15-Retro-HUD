@@ -96,6 +96,22 @@ DEFAULT_G15V2_KEYMAP = {
     4: {"report_id": 2, "byte": 2, "mask": 16},
 }
 
+# G15 v1 (046d:c222) : rapport 0x02 de 9 octets, une touche LCD par octet (bit 7).
+# Même table que libg15 (processKeyEvent9Byte : L1 = buffer[8]&0x80, L2..L5 = buffer[2..5]&0x80),
+# vérifiée sur un G15 v1 réel sous Windows 11.
+DEFAULT_G15V1_KEYMAP = {
+    0: {"report_id": 2, "byte": 8, "mask": 128},
+    1: {"report_id": 2, "byte": 2, "mask": 128},
+    2: {"report_id": 2, "byte": 3, "mask": 128},
+    3: {"report_id": 2, "byte": 4, "mask": 128},
+    4: {"report_id": 2, "byte": 5, "mask": 128},
+}
+
+DEFAULT_KEYMAPS = {
+    0xC227: DEFAULT_G15V2_KEYMAP,
+    0xC222: DEFAULT_G15V1_KEYMAP,
+}
+
 DEFAULT_CONFIG_TOML = """# ==============================================================================
 # Configuration G15-Retro-HUD v0.2.0 (éditable à chaud -> Tray : "Recharger config.toml")
 # ==============================================================================
@@ -2425,11 +2441,15 @@ class G15HidController:
         self.event_queue = queue.Queue()
         self.screen_blanked = False
 
+        self.device_pid: Optional[int] = None
         self.keymap = self._load_keymap()
-        self.calibrating = self.keymap is None
+        self.calibrating = False
         self.calib_idx = 0
-        self.calib_down_pkt = None
+        self.calib_candidates: list[dict] = []
+        self.calib_last_pkt: dict[int, list[int]] = {}
+        self.calib_toggles: dict[tuple[int, int, int], int] = {}
         self.calib_temp = {}
+        self._keymap_before_calib: Optional[dict] = None
 
         self.pressed_set: set[int] = set()
         self.applet_press_time: Optional[float] = None
@@ -2438,7 +2458,10 @@ class G15HidController:
         self._try_connect(initial=True)
         threading.Thread(target=self._reader_loop, daemon=True).start()
 
-    def _load_keymap(self) -> Optional[dict]:
+    @staticmethod
+    def _load_keymap() -> Optional[dict]:
+        """Charge g15_keymap.json. None si absent ou invalide : le profil par défaut
+        est alors choisi à la connexion selon le PID réellement détecté (v1 ou v2)."""
         if KEYMAP_FILE.exists():
             try:
                 data = json.loads(KEYMAP_FILE.read_text(encoding="utf-8"))
@@ -2446,15 +2469,34 @@ class G15HidController:
                     return {int(k): v for k, v in data.items()}
             except Exception:
                 pass
-        # Utilise le profil natif 046d:c227 s'il est détecté, tout en générant g15_keymap.json
+        return None
+
+    @staticmethod
+    def _save_keymap(keymap: dict):
         try:
             KEYMAP_FILE.write_text(
-                json.dumps({str(k): v for k, v in DEFAULT_G15V2_KEYMAP.items()}, indent=2),
+                json.dumps({str(k): v for k, v in keymap.items()}, indent=2),
                 encoding="utf-8",
             )
-            return dict(DEFAULT_G15V2_KEYMAP)
-        except Exception:
-            return dict(DEFAULT_G15V2_KEYMAP)
+        except OSError as exc:
+            print(f"[HID] Impossible d'écrire {KEYMAP_FILE} : {exc}")
+
+    def _apply_default_keymap(self, pid: int):
+        """Sélectionne le keymap par défaut du modèle détecté si aucun keymap utilisateur n'existe.
+        Migre aussi le keymap v2 que la v0.2.0 écrivait d'office, y compris sur un G15 v1."""
+        default = DEFAULT_KEYMAPS.get(pid)
+        if default is None:
+            return
+        with self._state_lock:
+            if self.calibrating:
+                return
+            stale_v2 = pid != 0xC227 and self.keymap == DEFAULT_G15V2_KEYMAP
+            if self.keymap is not None and not stale_v2:
+                return
+            self.keymap = dict(default)
+        model = "v1" if pid == 0xC222 else "v2"
+        print(f"[HID] Keymap par défaut G15 {model} (PID 0x{pid:04X}) appliqué -> {KEYMAP_FILE}")
+        self._save_keymap(self.keymap)
 
     def is_button_held(self, btn_id: int) -> bool:
         with self._state_lock:
@@ -2462,12 +2504,49 @@ class G15HidController:
 
     def start_calibration(self):
         with self._state_lock:
+            if not self.calibrating:
+                self._keymap_before_calib = self.keymap
             self.calib_idx = 0
-            self.calib_down_pkt = None
+            self.calib_candidates = []
+            self.calib_last_pkt = {}
+            self.calib_toggles = {}
             self.calib_temp = {}
             self.calibrating = True
             self.pressed_set.clear()
+            self.applet_press_time = None
         print("[CALIBRATION] Appuie puis relâche chaque bouton demandé sur l'écran du G15...")
+
+    def cancel_calibration(self):
+        with self._state_lock:
+            if not self.calibrating:
+                return
+            self.calibrating = False
+            self.keymap = self._keymap_before_calib
+            self.calib_candidates = []
+            self.pressed_set.clear()
+            self.applet_press_time = None
+        print("[CALIBRATION] Annulée, keymap précédent conservé.")
+        if self.keymap is None and self.device_pid is not None:
+            self._apply_default_keymap(self.device_pid)
+
+    def skip_calibration_step(self):
+        """Laisse le bouton demandé non assigné (touche HS qui n'envoie aucun rapport)."""
+        with self._state_lock:
+            if not self.calibrating:
+                return
+            btn_id, btn_name, _ = CALIB_STEPS[self.calib_idx]
+            self.calib_temp[btn_id] = None
+            self.calib_candidates = []
+            print(f"[CALIBRATION] {btn_name} -> non assigné (passé)")
+            if self.calib_idx + 1 < len(CALIB_STEPS):
+                self.calib_idx += 1
+                return
+            self.keymap = dict(self.calib_temp)
+            self.calibrating = False
+            self.pressed_set.clear()
+            keymap = self.keymap
+        self._save_keymap(keymap)
+        print(f"[CALIBRATION] Sauvegardée dans {KEYMAP_FILE}")
 
     def _close_handles_unlocked(self):
         for dev in self.read_devs:
@@ -2520,6 +2599,7 @@ class G15HidController:
                         wdev.open_path(d["path"])
                         if wdev.write(blank_pkt) > 0:
                             self.lcd_dev = wdev
+                            self.device_pid = d.get("product_id")
                             break
                         wdev.close()
                     except OSError:
@@ -2532,9 +2612,11 @@ class G15HidController:
                 return False
 
             # 2. Handles de lecture non-bloquants séparés (évite les blocages Overlapped I/O Windows)
+            # Clavier (0x01/0x06) et Keypad (0x01/0x07, collection Col01 du G15 v1) sont ouverts
+            # en exclusivité par kbdhid.sys : ReadFile y échoue toujours, inutile de les sonder.
             for d in all_infos:
                 sig = (d.get("usage_page", 0), d.get("usage", 0))
-                if sig in ((0x01, 0x06), (0x0C, 0x01)):
+                if sig in ((0x01, 0x06), (0x01, 0x07), (0x0C, 0x01)):
                     continue
                 try:
                     rdev = hid.device()
@@ -2549,7 +2631,9 @@ class G15HidController:
                 self.read_devs.append(self.lcd_dev)
 
             self.connected = True
-            print("[HID] Logitech G15 connecté et opérationnel.")
+            print(f"[HID] Logitech G15 (PID 0x{self.device_pid or 0:04X}) connecté et opérationnel.")
+            if self.device_pid is not None:
+                self._apply_default_keymap(self.device_pid)
             return True
 
     def _mark_disconnected(self):
@@ -2608,51 +2692,87 @@ class G15HidController:
             self._mark_disconnected()
 
     def render_calibration(self, draw: ImageDraw.ImageDraw):
-        _, label, softkeys = CALIB_STEPS[self.calib_idx]
-        draw.text((2, 0), f"CALIBRATION ({self.calib_idx + 1}/5)", font=FONT_TINY, fill=0)
-        if self.calib_down_pkt is None:
+        # Instantané sous verrou : le thread lecteur fait avancer calib_idx en parallèle
+        with self._state_lock:
+            idx = min(self.calib_idx, len(CALIB_STEPS) - 1)
+            waiting_release = bool(self.calib_candidates)
+        _, label, softkeys = CALIB_STEPS[idx]
+        draw.text((2, 0), f"CALIBRATION ({idx + 1}/5)", font=FONT_TINY, fill=0)
+        if not waiting_release:
             draw.text((2, 11), f"Appuie : {label}", font=FONT_MED, fill=0)
+            draw.text((2, 24), "Touche HS ? Tray > Passer", font=FONT_TINY, fill=0)
         else:
             draw.text((2, 11), "Relâche le bouton...", font=FONT_MED, fill=0)
         draw_softkeys(draw, softkeys)
 
     def _handle_calibration_pkt(self, pkt: list[int]):
-        if self.calib_down_pkt is None:
-            if any(b != 0 for b in pkt[1:]):
-                self.calib_down_pkt = list(pkt)
+        """Détection par fronts, rapport par rapport (report_id) :
+        - un bit qui passe 0 -> 1 pendant l'étape devient candidat ;
+        - le premier candidat qui repasse à 0 est le bouton calibré.
+        Les bits déjà actifs au repos ou qui basculent seuls (ex. octet 4 / 0x01 sur certains
+        G15 v1) ne bloquent plus l'étape et ne peuvent pas être pris pour le bouton demandé."""
+        if not pkt:
             return
+        rid = pkt[0]
+        save_info = None
+        with self._state_lock:
+            if not self.calibrating:
+                return
+            prev = self.calib_last_pkt.get(rid)
+            self.calib_last_pkt[rid] = list(pkt)
+            if prev is None or len(prev) != len(pkt):
+                prev = [rid] + [0] * (len(pkt) - 1)
+            for idx in range(1, len(pkt)):
+                changed = pkt[idx] ^ prev[idx]
+                while changed:
+                    lsb = changed & -changed
+                    changed &= changed - 1
+                    key = (rid, idx, lsb)
+                    self.calib_toggles[key] = self.calib_toggles.get(key, 0) + 1
 
-        if pkt[0] != self.calib_down_pkt[0] or len(pkt) != len(self.calib_down_pkt):
-            return
+            # 1. Relâchement d'un candidat -> bouton trouvé. Si plusieurs bits retombent dans
+            # le même paquet, on garde celui qui a le moins basculé depuis le début du calibrage
+            # (un bit parasite bascule à presque chaque rapport, un vrai bouton seulement quand on l'utilise).
+            released = [
+                cand for cand in self.calib_candidates
+                if cand["report_id"] == rid and not (pkt[cand["byte"]] & cand["mask"])
+            ]
+            found = min(
+                released,
+                key=lambda c: self.calib_toggles.get((c["report_id"], c["byte"], c["mask"]), 0),
+                default=None,
+            )
 
-        found = None
-        for idx in range(1, len(pkt)):
-            released_bits = self.calib_down_pkt[idx] & ~pkt[idx]
-            if released_bits:
-                lsb = released_bits & -released_bits
-                candidate = {"report_id": pkt[0], "byte": idx, "mask": lsb}
-                if candidate not in self.calib_temp.values():
-                    found = candidate
-                    break
+            if found is None:
+                # 2. Nouveaux bits appuyés -> candidats (hors boutons déjà calibrés)
+                for idx in range(1, len(pkt)):
+                    rising = pkt[idx] & ~prev[idx]
+                    while rising:
+                        lsb = rising & -rising
+                        rising &= rising - 1
+                        cand = {"report_id": rid, "byte": idx, "mask": lsb}
+                        if cand not in self.calib_temp.values() and cand not in self.calib_candidates:
+                            self.calib_candidates.append(cand)
+                return
 
-        if found is not None:
             btn_id, btn_name, _ = CALIB_STEPS[self.calib_idx]
             self.calib_temp[btn_id] = found
+            self.calib_candidates = []
             print(
                 f"[CALIBRATION] {btn_name} -> Report 0x{found['report_id']:02X}, "
                 f"Octet {found['byte']}, Masque 0x{found['mask']:02X}"
             )
-            self.calib_down_pkt = None
-            self.calib_idx += 1
-
-            if self.calib_idx >= len(CALIB_STEPS):
-                self.keymap = self.calib_temp
-                KEYMAP_FILE.write_text(
-                    json.dumps({str(k): v for k, v in self.keymap.items()}, indent=2),
-                    encoding="utf-8",
-                )
-                print(f"[CALIBRATION] Sauvegardée dans {KEYMAP_FILE}")
+            if self.calib_idx + 1 >= len(CALIB_STEPS):
+                self.keymap = dict(self.calib_temp)
                 self.calibrating = False
+                self.pressed_set.clear()
+                save_info = self.keymap
+            else:
+                self.calib_idx += 1
+
+        if save_info is not None:
+            self._save_keymap(save_info)
+            print(f"[CALIBRATION] Sauvegardée dans {KEYMAP_FILE}")
 
     def _handle_normal_pkt(self, pkt: list[int]):
         if not self.keymap:
@@ -2660,7 +2780,7 @@ class G15HidController:
         relevant = [
             btn_id
             for btn_id, cfg in self.keymap.items()
-            if pkt[0] == cfg["report_id"] and len(pkt) > cfg["byte"]
+            if cfg and pkt[0] == cfg["report_id"] and len(pkt) > cfg["byte"]
         ]
         if not relevant:
             return
@@ -2868,6 +2988,8 @@ def create_tray_icon(app: G15App):
         pystray.MenuItem("Page suivante", lambda icon, item: app.next_page()),
         pystray.MenuItem("Recharger config.toml", lambda icon, item: app.reload_config()),
         pystray.MenuItem("Recalibrer les boutons", lambda icon, item: app.hw.start_calibration()),
+        pystray.MenuItem("Passer ce bouton (calibrage)", lambda icon, item: app.hw.skip_calibration_step()),
+        pystray.MenuItem("Annuler le calibrage", lambda icon, item: app.hw.cancel_calibration()),
         pystray.MenuItem("Quitter G15 HUD", app.stop),
     )
     return pystray.Icon("g15_hud", ico, "G15-Retro-HUD v0.2.0", menu)

@@ -75,7 +75,7 @@ pythonw g15_dashboard.py
 
 Au premier lancement, deux fichiers locaux (ignorés par Git) sont générés :
 * **`config.toml`** : FPS, priorité Wi-Fi/Ethernet, 3 hôtes à pinger, ville météo de repli sous VPN et délais plein écran. Rechargeable à chaud via clic droit sur le System Tray → **Recharger config.toml**.
-* **`g15_keymap.json`** : mappage des 5 boutons (préconfiguré pour le **G15 v2**). Sur un **G15 v1** (`046d:c222`), utilisez clic droit → **Recalibrer les boutons** et suivez le LCD.
+* **`g15_keymap.json`** : mappage des 5 boutons, choisi automatiquement selon le modèle détecté (**G15 v2** `046d:c227` ou **G15 v1** `046d:c222`). Si un bouton ne répond pas, utilisez clic droit → **Recalibrer les boutons** et suivez le LCD ; une touche HS peut être laissée non assignée via **Passer ce bouton (calibrage)**, et **Annuler le calibrage** restaure le mappage précédent.
 
 ---
 
