@@ -87,11 +87,11 @@ Two local files (ignored by Git) are created on first run:
 
 | # | Screen | Content | Buttons `[1]` `[2]` `[3]` `[4]` *(FR -> EN)* |
 | :-: | :--- | :--- | :--- |
-| **1** | **Clock** | Big clock, date, CPU or battery, uptime | `12/24` . `SEC` . `UPT/DATE` . `-` |
-| **2** | **Stopwatch / Timer** | 1/10s stopwatch with laps, or timer with flash alert | `START/PAUSE` . `TOUR/DURÉE` *(Lap/Time)* . `RESET` . `MODE` |
+| **1** | **Clock** | Big clock, date, CPU or battery, uptime | `12H/24H` . `SEC` . `UPT/DATE` . `-` |
+| **2** | **Stopwatch / Timer** | 1/10s stopwatch with laps, or timer with flash alert | `START/PAUSE` . `TOUR/DUREE` *(Lap/Time)* . `RESET` . `MODE` |
 | **3** | **Monitoring** | CPU / RAM / GPU (or Battery), history, up to 64 threads, NVIDIA temp | `VUE` *(View)* . `CORES` . `BAT/GPU` . `PICS` *(Peaks)* |
 | **4** | **Media & Visu** | Title/Artist/App (Spotify, browser, VLC...), seek, spectrum & **4 fullscreen visualizers** (Winamp, Oscillo, Bass Tunnel, L/R VU-meter) | `-15s` . `+30s` . `SPECTR` . `VISU` |
-| **5** | **Network** | Down/Up graph on active physical NIC (no VPN/WSL double count) + total GB | `PAUSE` . `UNITÉ` *(Unit)* . `RAZ` *(Reset)* . `Total Go` *(GB)* |
+| **5** | **Network** | Down/Up graph on active physical NIC (no VPN/WSL double count) + total GB | `PAUSE` . `UNITE` *(Unit)* . `RAZ` *(Reset)* . `Total Go` *(GB)* |
 | **6** | **Servers & VPN** | ICMP pings (3 hosts), local IP, public IP, and auto `[VPN]` tag | `IP LOC / SERV` . `-` . `-` . `PING!` |
 | **7** | **Weather** | Geo-IP off-VPN (fallback city on VPN) via Open-Meteo, 16x16 icons, 6-day & 24h curve | `< JOUR` *(Day)* . `JOUR >` . `24H / JOURS` . `MAJ` *(Update)* |
 | **8** | **Demoscene & Pong** | **6 `160x43` 1-bit demos** (Starfield, Matrix, Plasma, Doom Fire, 3D Torus, Rotozoomer) + **playable Pong** (20 FPS) | `< EFF` . `EFF >` . `AUTO` . `PONG` *(hold `HAUT`/`BAS` = Up/Down)* |

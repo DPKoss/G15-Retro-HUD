@@ -85,11 +85,11 @@ Au premier lancement, deux fichiers locaux (ignorés par Git) sont générés :
 
 | # | Écran | Contenu | Boutons `[1]` `[2]` `[3]` `[4]` |
 | :-: | :--- | :--- | :--- |
-| **1** | **Horloge** | Heure grand format, date, CPU ou batterie, uptime | `12/24` · `SEC` · `UPT/DATE` · `-` |
-| **2** | **Chrono / Minuteur** | Chrono au 1/10e avec tours ou minuteur avec alerte flash | `START/PAUSE` · `TOUR/DURÉE` · `RESET` · `MODE` |
+| **1** | **Horloge** | Heure grand format, date, CPU ou batterie, uptime | `12H/24H` · `SEC` · `UPT/DATE` · `-` |
+| **2** | **Chrono / Minuteur** | Chrono au 1/10e avec tours ou minuteur avec alerte flash | `START/PAUSE` · `TOUR/DUREE` · `RESET` · `MODE` |
 | **3** | **Monitoring** | CPU / RAM / GPU (ou Batterie), historique, jusqu'à 64 threads, °C NVIDIA | `VUE` · `CORES` · `BAT/GPU` · `PICS` |
 | **4** | **Média & Visu** | Titre/Artiste/App (Spotify, navigateur, VLC…), seek, spectre & **4 visualiseurs plein écran** (Winamp, Oscillo, Tunnel Basses, VU-mètre L/R) | `-15s` · `+30s` · `SPECTR` · `VISU` |
-| **5** | **Réseau** | Oscilloscope Down/Up sur la carte physique active (sans double comptage VPN/WSL) + Go cumulés | `PAUSE` · `UNITÉ` · `RAZ` · `Total Go` |
+| **5** | **Réseau** | Oscilloscope Down/Up sur la carte physique active (sans double comptage VPN/WSL) + Go cumulés | `PAUSE` · `UNITE` · `RAZ` · `Total Go` |
 | **6** | **Serveurs & VPN** | Pings ICMP (3 hôtes), IP locale, IP publique et badge `[VPN]` auto | `IP LOC / SERV` · `-` · `-` · `PING!` |
 | **7** | **Météo** | Géo-IP hors VPN (ville de repli sous VPN) via Open-Meteo, sprites 16×16, J+6 et courbe 24h | `< JOUR` · `JOUR >` · `24H / JOURS` · `MAJ` |
 | **8** | **Demoscene & Pong** | **6 démos 1-bit `160×43`** (Hyperespace, Matrix, Plasma, Doom Fire, Torus 3D, Rotozoomer) + **Pong jouable** (20 FPS) | `< EFF` · `EFF >` · `AUTO` · `PONG` *(maintien `HAUT`/`BAS`)* |

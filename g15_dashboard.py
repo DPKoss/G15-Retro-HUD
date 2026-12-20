@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import tomllib
+import unicodedata
 import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
@@ -246,7 +247,9 @@ def load_fonts():
     f_default = ImageFont.load_default()
     # Tahoma 9px en fontmode="1" possède un hinting bitmap natif Microsoft ultra-net avec accents
     f_tiny = _find_win_font(("tahoma.ttf", "consola.ttf", "segoeui.ttf"), 9, f_default)
-    f_med = _find_win_font(("consolab.ttf", "tahomabd.ttf", "tahoma.ttf"), 11, f_tiny)
+    # Tahoma Bold 11px : hinting bitmap net en 1-bit, là où Consolas Bold 11px donne des fûts
+    # irréguliers (J, W, É...). Consolas reste utilisée pour les grands chiffres (chasse fixe).
+    f_med = _find_win_font(("tahomabd.ttf", "consolab.ttf", "tahoma.ttf"), 11, f_tiny)
     f_big = _find_win_font(("consolab.ttf", "consola.ttf", "tahomabd.ttf"), 20, f_med)
     f_huge = _find_win_font(("consolab.ttf", "consola.ttf", "tahomabd.ttf"), 25, f_big)
     return f_tiny, f_med, f_big, f_huge
@@ -320,18 +323,27 @@ def truncate_to_px(draw: ImageDraw.ImageDraw, text: str, font, max_px: int) -> s
     return text + "." if text else ""
 
 
+def _strip_accents(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+
+
 def draw_softkeys(draw: ImageDraw.ImageDraw, labels: list[str]):
     """Dessine la barre contextuelle des 4 boutons sur y=34..42."""
     draw.rectangle((0, 34, 159, 42), fill=1)
     draw.line((0, 34, 159, 34), fill=0)
     widths = (39, 39, 39, 40)
+    # Ligne de base commune calée sur les capitales : une case de 8px ne peut pas contenir
+    # un accent sur capitale (É), qui décalait le mot vers le bas et en tronquait le pied.
+    _, cap_top, _, cap_h = text_metrics(draw, "H", FONT_TINY)
+    ty = 35 + (8 - cap_h) // 2 - cap_top
     x = 0
     for i, label in enumerate(labels[:4]):
         w = widths[i]
         if label:
-            txt = clean_str(label)[:7]
+            txt = _strip_accents(clean_str(label))[:7]
+            bx0, _, tw, _ = text_metrics(draw, txt, FONT_TINY)
             draw.rectangle((x, 35, x + w - 1, 42), fill=0)
-            draw_centered_in_box(draw, x, 35, w, 8, txt, FONT_TINY, fill=1)
+            draw.text((x + (w - tw) // 2 - bx0, ty), txt, font=FONT_TINY, fill=1)
         x += w + 1
 
 
@@ -1263,6 +1275,9 @@ class TelemetryHub:
             ("msedge", "Edge"),
             ("chrome", "Chrome"),
             ("brave", "Brave"),
+            ("opera", "Opera"),
+            ("vivaldi", "Vivaldi"),
+            ("chromium", "Chromium"),
             ("vlc", "VLC"),
             ("foobar", "foobar"),
             ("musicbee", "MusicBee"),
@@ -1274,7 +1289,8 @@ class TelemetryHub:
         base = aumid.split("!")[0].split("\\")[-1]
         if base.lower().endswith(".exe"):
             base = base[:-4]
-        return base[:9]
+        # Évite un séparateur orphelin en fin de libellé (ex. "Chromium.ABC123" -> "Chromium")
+        return base[:9].rstrip("._- ")
 
     @staticmethod
     def _td_seconds(val) -> float:
@@ -1426,7 +1442,11 @@ class ClockScreen(BaseScreen):
 
         font_use = FONT_BIG if self.show_sec else FONT_HUGE
         draw_centered_in_box(draw, 0, 10, 160, 23, t_str, font_use, fill=0)
-        draw_softkeys(draw, ["12/24", "SEC", "DATE" if self.show_uptime else "UPT", ""])
+        if not self.fmt_24h:
+            draw_right_text(draw, 158, 23, "AM" if now.hour < 12 else "PM", FONT_TINY, fill=0)
+        # Libellé = format obtenu à l'appui (comme UPT/DATE, START/PAUSE) ; "12/24" était illisible
+        # en Tahoma 9px inversé, la barre oblique touchant les chiffres.
+        draw_softkeys(draw, ["12H" if self.fmt_24h else "24H", "SEC", "DATE" if self.show_uptime else "UPT", ""])
 
 
 # --- ÉCRAN 2 : CHRONO / MINUTEUR ---
