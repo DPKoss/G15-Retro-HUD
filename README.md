@@ -76,7 +76,7 @@ pythonw g15_dashboard.py
 ```
 
 Two local files (ignored by Git) are created on first run:
-* **`config.toml`**: FPS, Wi-Fi/Ethernet priority, 3 ping hosts (`address = "auto"` = default gateway detected automatically), fixed weather city (`city = "Lyon"` or `"Lyon, FR"`, takes precedence over Geo-IP), fallback weather city when on VPN, and fullscreen hide delays. Can be reloaded live via right-click on the System Tray icon -> **Recharger config.toml** *(Reload config.toml)*.
+* **`config.toml`**: FPS, Wi-Fi/Ethernet priority, 3 ping hosts (`address = "auto"` = default gateway detected automatically), fixed weather city (`city = "Lyon"` or `"Lyon, FR"`, takes precedence over Geo-IP), fallback weather city when on VPN, and fullscreen hide delays. Right-click the System Tray icon -> **Réglages…** *(Settings)* opens an editor window (Apply = saved and applied live), and **Modifier config.toml…** *(Edit config.toml)* opens it in Notepad: every save is reloaded automatically (an invalid file is reported on the LCD and the running configuration is kept).
 * **`g15_keymap.json`**: 5-button layout (preconfigured for the **G15 v2**). On a **G15 v1** (`046d:c222`), right-click the System Tray icon -> **Recalibrer les boutons** *(Recalibrate buttons)* and follow the LCD prompts.
 
 ---
