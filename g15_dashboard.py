@@ -6,6 +6,7 @@ Version 0.2.0 — Monolithe Python autonome (voir README.md pour le guide comple
 
 import asyncio
 import ctypes
+import gc
 import json
 import math
 import os
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
@@ -96,46 +98,6 @@ DEFAULT_G15V2_KEYMAP = {
     4: {"report_id": 2, "byte": 2, "mask": 16},
 }
 
-DEFAULT_CONFIG_TOML = """# ==============================================================================
-# Configuration G15-Retro-HUD v0.2.0 (éditable à chaud -> Tray : "Recharger config.toml")
-# ==============================================================================
-
-[general]
-fps = 20
-debug_hid = false
-
-[network]
-# true = privilégie le Wi-Fi actif avant Ethernet ; false = Ethernet avant Wi-Fi
-prefer_wifi = true
-ping_interval_sec = 10
-
-[[hosts]]
-name = "Gateway"
-address = "192.168.1.1"
-
-[[hosts]]
-name = "Cloudflr"
-address = "1.1.1.1"
-
-[[hosts]]
-name = "Google"
-address = "8.8.8.8"
-
-[weather]
-auto_detect_ip = true
-fallback_on_vpn = true
-fallback_city = "Lausanne"
-fallback_postal = "1000"
-fallback_lat = 46.5197
-fallback_lon = 6.6323
-refresh_minutes = 10
-
-[immersive]
-softkey_hide_sec = 3.0
-auto_cycle_sec = 25.0
-"""
-
-
 # ==============================================================================
 # CONFIGURATION DYNAMIQUE (TOML)
 # ==============================================================================
@@ -147,11 +109,12 @@ class AppConfig:
     ping_interval_sec: float = 10.0
     hosts: list[tuple[str, str]] = field(
         default_factory=lambda: [
-            ("Gateway", "192.168.1.1"),
+            ("Gateway", "auto"),
             ("Cloudflr", "1.1.1.1"),
             ("Google", "8.8.8.8"),
         ]
     )
+    weather_city: str = ""
     auto_detect_ip: bool = True
     fallback_on_vpn: bool = True
     fallback_city: str = "Lausanne"
@@ -163,12 +126,69 @@ class AppConfig:
     auto_cycle_sec: float = 25.0
 
 
+def _toml_str(value: str) -> str:
+    # Les échappements JSON (\" \\ \n \uXXXX) sont valides dans une chaîne de base TOML
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _toml_num(value: float) -> str:
+    value = float(value)
+    return str(int(value)) if value.is_integer() else repr(value)
+
+
+def render_config_toml(cfg: AppConfig) -> str:
+    """Sérialise une AppConfig en config.toml commenté (fichier par défaut et fenêtre Réglages)."""
+    hosts = "\n".join(
+        f"[[hosts]]\nname = {_toml_str(name)}\naddress = {_toml_str(addr)}\n" for name, addr in cfg.hosts
+    )
+    return f"""# ==============================================================================
+# Configuration G15-Retro-HUD v0.2.0 (rechargée automatiquement à l'enregistrement)
+# ==============================================================================
+
+[general]
+fps = {cfg.fps}
+debug_hid = {str(cfg.debug_hid).lower()}
+
+[network]
+# true = privilégie le Wi-Fi actif avant Ethernet ; false = Ethernet avant Wi-Fi
+prefer_wifi = {str(cfg.prefer_wifi).lower()}
+ping_interval_sec = {_toml_num(cfg.ping_interval_sec)}
+
+# address = "auto" : passerelle par défaut détectée dans la table de routage Windows
+{hosts}
+[weather]
+# Ville fixe (ex. "Lyon" ou "Lyon, FR") : prioritaire sur la géo-IP, coordonnées trouvées
+# une fois via le géocodage Open-Meteo. Laisser vide pour la détection automatique par IP.
+city = {_toml_str(cfg.weather_city)}
+auto_detect_ip = {str(cfg.auto_detect_ip).lower()}
+fallback_on_vpn = {str(cfg.fallback_on_vpn).lower()}
+fallback_city = {_toml_str(cfg.fallback_city)}
+fallback_postal = {_toml_str(cfg.fallback_postal)}
+fallback_lat = {_toml_num(cfg.fallback_lat)}
+fallback_lon = {_toml_num(cfg.fallback_lon)}
+refresh_minutes = {_toml_num(cfg.weather_refresh_sec / 60.0)}
+
+[immersive]
+softkey_hide_sec = {float(cfg.softkey_hide_sec)!r}
+auto_cycle_sec = {float(cfg.auto_cycle_sec)!r}
+"""
+
+
+DEFAULT_CONFIG_TOML = render_config_toml(AppConfig())
+
+
 class ConfigManager:
     def __init__(self, path: Path):
         self.path = path
         self._lock = threading.Lock()
+        self.last_error: Optional[str] = None
         self.ensure_exists()
-        self.current = self._parse()
+        try:
+            self.current = self._parse()
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"[CONFIG] Erreur de lecture TOML ({exc}), valeurs par défaut utilisées.")
+            self.current = AppConfig()
 
     def ensure_exists(self):
         if not self.path.exists():
@@ -179,49 +199,61 @@ class ConfigManager:
                 print(f"[CONFIG] Impossible d'écrire {self.path} : {exc}")
 
     def _parse(self) -> AppConfig:
+        """Lit config.toml. Lève une exception si le fichier est invalide (TOML ou valeur)."""
         cfg = AppConfig()
         if not self.path.exists():
             return cfg
-        try:
-            raw = tomllib.loads(self.path.read_text(encoding="utf-8"))
-            gen = raw.get("general", {})
-            cfg.fps = max(5, min(60, int(gen.get("fps", cfg.fps))))
-            cfg.debug_hid = bool(gen.get("debug_hid", cfg.debug_hid))
+        raw = tomllib.loads(self.path.read_text(encoding="utf-8"))
+        gen = raw.get("general", {})
+        cfg.fps = max(5, min(60, int(gen.get("fps", cfg.fps))))
+        cfg.debug_hid = bool(gen.get("debug_hid", cfg.debug_hid))
 
-            net = raw.get("network", {})
-            cfg.prefer_wifi = bool(net.get("prefer_wifi", cfg.prefer_wifi))
-            cfg.ping_interval_sec = max(2.0, float(net.get("ping_interval_sec", cfg.ping_interval_sec)))
+        net = raw.get("network", {})
+        cfg.prefer_wifi = bool(net.get("prefer_wifi", cfg.prefer_wifi))
+        cfg.ping_interval_sec = max(2.0, float(net.get("ping_interval_sec", cfg.ping_interval_sec)))
 
-            hosts_raw = raw.get("hosts", [])
-            if isinstance(hosts_raw, list) and hosts_raw:
-                parsed_hosts = []
-                for item in hosts_raw[:3]:
-                    if isinstance(item, dict) and "name" in item and "address" in item:
-                        parsed_hosts.append((str(item["name"])[:9], str(item["address"]).strip()))
-                if parsed_hosts:
-                    cfg.hosts = parsed_hosts
+        hosts_raw = raw.get("hosts", [])
+        if isinstance(hosts_raw, list) and hosts_raw:
+            parsed_hosts = []
+            for item in hosts_raw[:3]:
+                if isinstance(item, dict) and "name" in item and "address" in item:
+                    parsed_hosts.append((str(item["name"])[:9], str(item["address"]).strip()))
+            if parsed_hosts:
+                cfg.hosts = parsed_hosts
 
-            wth = raw.get("weather", {})
-            cfg.auto_detect_ip = bool(wth.get("auto_detect_ip", cfg.auto_detect_ip))
-            cfg.fallback_on_vpn = bool(wth.get("fallback_on_vpn", cfg.fallback_on_vpn))
-            cfg.fallback_city = str(wth.get("fallback_city", cfg.fallback_city))
-            cfg.fallback_postal = str(wth.get("fallback_postal", cfg.fallback_postal))
-            cfg.fallback_lat = float(wth.get("fallback_lat", cfg.fallback_lat))
-            cfg.fallback_lon = float(wth.get("fallback_lon", cfg.fallback_lon))
-            cfg.weather_refresh_sec = max(60.0, float(wth.get("refresh_minutes", 10.0)) * 60.0)
+        wth = raw.get("weather", {})
+        cfg.weather_city = str(wth.get("city", "") or "").strip()
+        cfg.auto_detect_ip = bool(wth.get("auto_detect_ip", cfg.auto_detect_ip))
+        cfg.fallback_on_vpn = bool(wth.get("fallback_on_vpn", cfg.fallback_on_vpn))
+        cfg.fallback_city = str(wth.get("fallback_city", cfg.fallback_city))
+        cfg.fallback_postal = str(wth.get("fallback_postal", cfg.fallback_postal))
+        cfg.fallback_lat = float(wth.get("fallback_lat", cfg.fallback_lat))
+        cfg.fallback_lon = float(wth.get("fallback_lon", cfg.fallback_lon))
+        cfg.weather_refresh_sec = max(60.0, float(wth.get("refresh_minutes", 10.0)) * 60.0)
 
-            imm = raw.get("immersive", {})
-            cfg.softkey_hide_sec = max(1.0, float(imm.get("softkey_hide_sec", cfg.softkey_hide_sec)))
-            cfg.auto_cycle_sec = max(5.0, float(imm.get("auto_cycle_sec", cfg.auto_cycle_sec)))
-        except Exception as exc:
-            print(f"[CONFIG] Erreur de lecture TOML ({exc}), conservation des valeurs par défaut.")
+        imm = raw.get("immersive", {})
+        cfg.softkey_hide_sec = max(1.0, float(imm.get("softkey_hide_sec", cfg.softkey_hide_sec)))
+        cfg.auto_cycle_sec = max(5.0, float(imm.get("auto_cycle_sec", cfg.auto_cycle_sec)))
         return cfg
 
     def reload(self) -> AppConfig:
+        """Recharge config.toml. Si le fichier est invalide, la config en cours est conservée
+        (au lieu de retomber sur les valeurs par défaut) et l'erreur est exposée dans last_error."""
         with self._lock:
-            self.current = self._parse()
-            print("[CONFIG] config.toml rechargé avec succès.")
+            try:
+                self.current = self._parse()
+                self.last_error = None
+                print("[CONFIG] config.toml rechargé avec succès.")
+            except Exception as exc:
+                self.last_error = str(exc)
+                print(f"[CONFIG] config.toml invalide ({exc}), configuration précédente conservée.")
             return self.current
+
+    def save(self, cfg: AppConfig):
+        """Écrit cfg dans config.toml (fichier temporaire puis remplacement atomique)."""
+        tmp = self.path.with_suffix(".toml.tmp")
+        tmp.write_text(render_config_toml(cfg), encoding="utf-8")
+        os.replace(tmp, self.path)
 
     def get(self) -> AppConfig:
         with self._lock:
@@ -629,6 +661,42 @@ def _get_best_route_ifname() -> Optional[str]:
     return None
 
 
+class _MibIpForwardRow(ctypes.Structure):
+    _fields_ = [
+        (name, ctypes.c_ulong)
+        for name in (
+            "dest", "mask", "policy", "next_hop", "if_index", "type", "proto", "age",
+            "next_hop_as", "metric1", "metric2", "metric3", "metric4", "metric5",
+        )
+    ]
+
+
+def get_default_gateway() -> Optional[str]:
+    """Passerelle IPv4 par défaut (route 0.0.0.0/0 de plus faible métrique avec un next-hop)
+    lue via iphlpapi.GetIpForwardTable. Les tunnels VPN (0/0 on-link ou 0/1 + 128/1) sont ignorés."""
+    try:
+        iphlp = ctypes.windll.iphlpapi
+        size = ctypes.c_ulong(0)
+        if iphlp.GetIpForwardTable(None, ctypes.byref(size), False) != 122:  # ERROR_INSUFFICIENT_BUFFER
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if iphlp.GetIpForwardTable(buf, ctypes.byref(size), False) != 0:
+            return None
+        count = ctypes.c_ulong.from_buffer(buf).value
+        rows = (_MibIpForwardRow * count).from_buffer(buf, ctypes.sizeof(ctypes.c_ulong))
+        best = min(
+            (r for r in rows if r.dest == 0 and r.mask == 0 and r.next_hop != 0),
+            key=lambda r: r.metric1,
+            default=None,
+        )
+        if best is None:
+            return None
+        # DWORD en ordre réseau : les octets en mémoire sont déjà dans l'ordre a.b.c.d
+        return socket.inet_ntoa(best.next_hop.to_bytes(4, "little"))
+    except Exception:
+        return None
+
+
 def inspect_network_interfaces(prefer_wifi: bool = True) -> tuple[Optional[str], str, str, bool]:
     """
     Identifie :
@@ -960,8 +1028,9 @@ class TelemetryHub:
         self._force_weather_event = threading.Event()
 
         # Météo (Géo-IP hors VPN, repli Lausanne 1000 sous VPN ou hors-ligne)
-        self.weather_city = self.cfg_mgr.get().fallback_city
+        self.weather_city = self.cfg_mgr.get().weather_city or self.cfg_mgr.get().fallback_city
         self.weather_is_fallback = True
+        self._geocode_cache: dict[str, Optional[tuple[str, float, float]]] = {}
         self.weather_temp_now: Optional[float] = None
         self.weather_code_now: int = 0
         self.weather_wind_now: float = 0.0
@@ -1145,6 +1214,11 @@ class TelemetryHub:
             hosts = self.cfg_mgr.get().hosts
             new_pings = {}
             for name, addr in hosts:
+                if addr.lower() == "auto":
+                    addr = get_default_gateway()
+                    if addr is None:
+                        new_pings[name] = None
+                        continue
                 new_pings[name] = self._ping_once(addr)
             self.pings = new_pings
             self._force_ping_event.wait(timeout=self.cfg_mgr.get().ping_interval_sec)
@@ -1177,11 +1251,44 @@ class TelemetryHub:
             except Exception:
                 pass
 
+        # Ville fixe configurée : prioritaire sur la géo-IP (qui peut localiser au POP du FAI)
+        if cfg.weather_city:
+            geo = self._geocode_city(cfg.weather_city)
+            if geo is not None:
+                return geo[0], geo[1], geo[2], False
+
         # Si VPN actif (et option activée) ou géo-IP indisponible -> Repli sur Lausanne 1000
         if (cfg.fallback_on_vpn and self.vpn_active) or not cfg.auto_detect_ip or not geo_city or geo_lat is None:
             return cfg.fallback_city, cfg.fallback_lat, cfg.fallback_lon, True
 
         return geo_city, geo_lat, geo_lon, False
+
+    def _geocode_city(self, query: str) -> Optional[tuple[str, float, float]]:
+        """'Ville' ou 'Ville, CC' (code pays ISO) -> (nom, lat, lon) via le géocodage Open-Meteo.
+        Résultat mis en cache par requête : un seul appel tant que la ville ne change pas."""
+        cache = self._geocode_cache
+        if query in cache:
+            return cache[query]
+        name, _, country = (part.strip() for part in query.partition(","))
+        params = {"name": name, "count": 1, "language": "fr", "format": "json"}
+        if len(country) == 2:
+            params["countryCode"] = country.upper()
+        try:
+            data = self._http_json(
+                "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(params),
+                timeout=4.0,
+            )
+            hit = (data.get("results") or [None])[0]
+            if not hit:
+                print(f"[MÉTÉO] Ville introuvable : {query!r} (repli sur la géo-IP / ville de secours)")
+                cache[query] = None
+                return None
+            result = (str(hit.get("name") or name), float(hit["latitude"]), float(hit["longitude"]))
+        except Exception as exc:
+            print(f"[MÉTÉO] Géocodage indisponible pour {query!r} : {exc}")
+            return None  # pas de cache : nouvel essai au prochain cycle
+        cache[query] = result
+        return result
 
     def _fetch_open_meteo(self, city: str, lat: float, lon: float, is_fallback: bool):
         url = (
@@ -2777,6 +2884,31 @@ class G15App:
         self.toast_until = 0.0
         self.running = True
 
+        self._cfg_mtime_lock = threading.Lock()
+        self._cfg_mtime = self._config_mtime()
+        threading.Thread(target=self._config_watch_loop, daemon=True).start()
+
+    @staticmethod
+    def _config_mtime() -> Optional[int]:
+        try:
+            return CONFIG_FILE.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _config_watch_loop(self):
+        """Recharge config.toml dès qu'il est enregistré (Bloc-notes, autre éditeur ou fenêtre Réglages)."""
+        while self.running:
+            time.sleep(1.0)
+            mtime = self._config_mtime()
+            with self._cfg_mtime_lock:
+                if mtime is None or mtime == self._cfg_mtime:
+                    continue
+            # Laisse l'éditeur finir d'écrire (certains écrivent en plusieurs fois)
+            time.sleep(0.3)
+            if self._config_mtime() != mtime:
+                continue
+            self.reload_config()
+
     def next_page(self):
         self.page_idx = (self.page_idx + 1) % len(self.screens)
         now = time.monotonic()
@@ -2785,11 +2917,37 @@ class G15App:
         self.screens[self.page_idx][1].on_enter()
 
     def reload_config(self):
-        cfg = self.cfg_mgr.reload()
+        with self._cfg_mtime_lock:
+            self._cfg_mtime = self._config_mtime()
+            cfg = self.cfg_mgr.reload()
+        if self.cfg_mgr.last_error:
+            self.toast_msg = "ERREUR config.toml"
+            self.toast_until = time.monotonic() + 3.0
+            return
         self.telemetry.trigger_ping_and_wan_refresh()
         self.toast_msg = "CONFIG RECHARGÉE"
         self.toast_until = time.monotonic() + 1.5
         self.softkeys_awake_until = time.monotonic() + cfg.softkey_hide_sec
+
+    def apply_settings(self, cfg: AppConfig):
+        """Enregistre les réglages de la fenêtre dans config.toml puis les applique à chaud."""
+        self.cfg_mgr.save(cfg)
+        self.reload_config()
+
+    @staticmethod
+    def edit_config_file():
+        """Ouvre config.toml dans l'éditeur associé à .toml (choix de l'utilisateur dans Windows),
+        ou dans le Bloc-notes si aucune application n'est associée. L'enregistrement est rechargé."""
+        if _has_file_association(CONFIG_FILE.suffix):
+            try:
+                os.startfile(str(CONFIG_FILE))
+                return
+            except OSError:
+                pass
+        try:
+            subprocess.Popen(["notepad.exe", str(CONFIG_FILE)])
+        except OSError as exc:
+            print(f"[CONFIG] Impossible d'ouvrir l'éditeur : {exc}")
 
     def run_loop(self):
         while self.running:
@@ -2859,13 +3017,230 @@ class G15App:
             icon.stop()
 
 
-def create_tray_icon(app: G15App):
+# ==============================================================================
+# FENÊTRE RÉGLAGES (TKINTER, THREAD DÉDIÉ) -> CONFIG.TOML + RECHARGEMENT À CHAUD
+# ==============================================================================
+class SettingsWindow:
+    """Fenêtre d'édition des réglages courants de config.toml. Une seule instance à la fois ;
+    tkinter tourne dans son propre thread (le thread principal appartient à pystray)."""
+
+    _instance_lock = threading.Lock()
+    _is_open = False
+
+    @classmethod
+    def open(cls, app: "G15App"):
+        with cls._instance_lock:
+            if cls._is_open:
+                return
+            cls._is_open = True
+        threading.Thread(target=cls(app)._run, daemon=True, name="settings-window").start()
+
+    def __init__(self, app: "G15App"):
+        self.app = app
+        self.vars: dict = {}
+        self.root = None
+
+    def _run(self):
+        try:
+            self._build_and_loop()
+        except Exception as exc:
+            print(f"[RÉGLAGES] Fenêtre indisponible : {exc}")
+        finally:
+            # Les objets Tcl (widgets, StringVar...) forment des cycles : ils doivent être collectés
+            # dans le thread qui a créé l'interpréteur, sinon « Tcl_AsyncDelete: async handler
+            # deleted by the wrong thread » peut tuer tout le processus plus tard.
+            self.vars.clear()
+            self.root = None
+            gc.collect()
+            with self._instance_lock:
+                SettingsWindow._is_open = False
+
+    def _build_and_loop(self):
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # texte net sur écrans HiDPI
+        except Exception:
+            pass
+
+        cfg = self.app.cfg_mgr.get()
+        root = tk.Tk()
+        self.root = root
+        root.title("G15-Retro-HUD - Réglages")
+        root.resizable(False, False)
+        try:
+            from PIL import ImageTk
+
+            icon_img = ImageTk.PhotoImage(make_app_icon(), master=root)
+            root.iconphoto(True, icon_img)
+        except Exception:
+            icon_img = None
+        root.attributes("-topmost", True)
+        root.after(300, lambda: root.attributes("-topmost", False))
+
+        frm = ttk.Frame(root, padding=10)
+        frm.grid(sticky="nsew")
+
+        def section(title: str, row: int) -> ttk.LabelFrame:
+            box = ttk.LabelFrame(frm, text=title, padding=(8, 4))
+            box.grid(row=row, column=0, sticky="ew", pady=(0, 8))
+            return box
+
+        def entry(box, row, label, key, value, width=24, hint=""):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=2)
+            var = tk.StringVar(value=value)
+            ttk.Entry(box, textvariable=var, width=width).grid(row=row, column=1, sticky="w", pady=2)
+            if hint:
+                ttk.Label(box, text=hint, foreground="#666").grid(row=row, column=2, sticky="w", padx=(6, 0))
+            self.vars[key] = var
+
+        def check(box, row, label, key, value):
+            var = tk.BooleanVar(value=value)
+            ttk.Checkbutton(box, text=label, variable=var).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+            self.vars[key] = var
+
+        num = _toml_num
+
+        gen = section("Général", 0)
+        entry(gen, 0, "Images / seconde", "fps", str(cfg.fps), 6, "5 à 60")
+        check(gen, 1, "Journal HID détaillé (debug)", "debug_hid", cfg.debug_hid)
+
+        net = section("Réseau", 1)
+        check(net, 0, "Préférer le Wi-Fi à l'Ethernet", "prefer_wifi", cfg.prefer_wifi)
+        entry(net, 1, "Ping toutes les (s)", "ping_interval_sec", num(cfg.ping_interval_sec), 6, "min. 2")
+
+        hosts = section("Hôtes à pinger (écran 6)", 2)
+        ttk.Label(hosts, text="Nom (9 car.)").grid(row=0, column=0, sticky="w")
+        ttk.Label(hosts, text="Adresse ou « auto » (passerelle)").grid(row=0, column=1, sticky="w", padx=(8, 0))
+        padded = list(cfg.hosts) + [("", "")] * (3 - len(cfg.hosts))
+        for i, (name, addr) in enumerate(padded[:3]):
+            n_var, a_var = tk.StringVar(value=name), tk.StringVar(value=addr)
+            ttk.Entry(hosts, textvariable=n_var, width=12).grid(row=i + 1, column=0, sticky="w", pady=2)
+            ttk.Entry(hosts, textvariable=a_var, width=26).grid(row=i + 1, column=1, sticky="w", padx=(8, 0), pady=2)
+            self.vars[f"host{i}"] = (n_var, a_var)
+
+        wth = section("Météo (écran 7)", 3)
+        entry(wth, 0, "Ville", "city", cfg.weather_city, 24, "ex. Nantes ou Nantes, FR ; vide = géo-IP")
+        check(wth, 1, "Localiser par l'IP publique si aucune ville", "auto_detect_ip", cfg.auto_detect_ip)
+        check(wth, 2, "Utiliser la ville de repli sous VPN", "fallback_on_vpn", cfg.fallback_on_vpn)
+        entry(wth, 3, "Ville de repli", "fallback_city", cfg.fallback_city)
+        entry(wth, 4, "Latitude de repli", "fallback_lat", num(cfg.fallback_lat), 12)
+        entry(wth, 5, "Longitude de repli", "fallback_lon", num(cfg.fallback_lon), 12)
+        entry(wth, 6, "Actualiser toutes les (min)", "refresh_minutes", num(cfg.weather_refresh_sec / 60.0), 6, "min. 1")
+
+        imm = section("Plein écran (visualiseurs, démos)", 4)
+        entry(imm, 0, "Masquer la barre après (s)", "softkey_hide_sec", num(cfg.softkey_hide_sec), 6, "min. 1")
+        entry(imm, 1, "Cycle automatique (s)", "auto_cycle_sec", num(cfg.auto_cycle_sec), 6, "min. 5")
+
+        btns = ttk.Frame(frm)
+        btns.grid(row=5, column=0, sticky="ew")
+        btns.columnconfigure(0, weight=1)
+        ttk.Button(btns, text="Modifier le fichier…", command=self.app.edit_config_file).grid(row=0, column=0, sticky="w")
+        ttk.Button(btns, text="Annuler", command=root.destroy).grid(row=0, column=1, padx=(6, 0))
+        ttk.Button(btns, text="Appliquer", command=lambda: self._apply(messagebox, close=False)).grid(
+            row=0, column=2, padx=(6, 0)
+        )
+        ok = ttk.Button(btns, text="OK", command=lambda: self._apply(messagebox, close=True))
+        ok.grid(row=0, column=3, padx=(6, 0))
+        root.bind("<Return>", lambda _e: self._apply(messagebox, close=True))
+        root.bind("<Escape>", lambda _e: root.destroy())
+        root.mainloop()
+
+    def _collect(self) -> AppConfig:
+        """Construit une AppConfig depuis les champs ; ValueError avec un message lisible sinon."""
+        cur = self.app.cfg_mgr.get()
+        v = self.vars
+
+        def number(key: str, label: str, lo: float, hi: Optional[float] = None, as_int: bool = False):
+            raw = v[key].get().strip().replace(",", ".")
+            try:
+                val = float(raw)
+            except ValueError:
+                raise ValueError(f"« {label} » doit être un nombre (valeur : {raw or 'vide'}).") from None
+            if val < lo or (hi is not None and val > hi):
+                bounds = f"entre {_toml_num(lo)} et {_toml_num(hi)}" if hi is not None else f"au moins {_toml_num(lo)}"
+                raise ValueError(f"« {label} » doit être {bounds}.")
+            return int(val) if as_int else val
+
+        hosts = []
+        for i in range(3):
+            n_var, a_var = v[f"host{i}"]
+            name, addr = n_var.get().strip()[:9], a_var.get().strip()
+            if name and addr:
+                hosts.append((name, addr))
+            elif name or addr:
+                raise ValueError(f"Hôte {i + 1} : renseigner le nom et l'adresse, ou laisser les deux vides.")
+        if not hosts:
+            raise ValueError("Au moins un hôte à pinger est nécessaire.")
+
+        return AppConfig(
+            fps=number("fps", "Images / seconde", 5, 60, as_int=True),
+            debug_hid=v["debug_hid"].get(),
+            prefer_wifi=v["prefer_wifi"].get(),
+            ping_interval_sec=number("ping_interval_sec", "Ping toutes les", 2),
+            hosts=hosts,
+            weather_city=v["city"].get().strip(),
+            auto_detect_ip=v["auto_detect_ip"].get(),
+            fallback_on_vpn=v["fallback_on_vpn"].get(),
+            fallback_city=v["fallback_city"].get().strip() or cur.fallback_city,
+            fallback_postal=cur.fallback_postal,
+            fallback_lat=number("fallback_lat", "Latitude de repli", -90, 90),
+            fallback_lon=number("fallback_lon", "Longitude de repli", -180, 180),
+            weather_refresh_sec=number("refresh_minutes", "Actualiser toutes les", 1) * 60.0,
+            softkey_hide_sec=number("softkey_hide_sec", "Masquer la barre après", 1),
+            auto_cycle_sec=number("auto_cycle_sec", "Cycle automatique", 5),
+        )
+
+    def _apply(self, messagebox, close: bool):
+        try:
+            cfg = self._collect()
+            self.app.apply_settings(cfg)
+        except ValueError as exc:
+            messagebox.showerror("Réglages invalides", str(exc), parent=self.root)
+            return
+        except OSError as exc:
+            messagebox.showerror("Enregistrement impossible", f"{CONFIG_FILE}\n\n{exc}", parent=self.root)
+            return
+        if self.app.cfg_mgr.last_error:
+            messagebox.showerror("config.toml invalide", self.app.cfg_mgr.last_error, parent=self.root)
+            return
+        if close:
+            self.root.destroy()
+
+
+def _has_file_association(ext: str) -> bool:
+    """True si Windows associe une application à l'extension (choix utilisateur compris).
+    Sans ASSOCF_INIT_IGNOREUNKNOWN, une extension inconnue ouvrirait la boîte « Ouvrir avec »."""
+    try:
+        size = ctypes.c_ulong(0)
+        hr = ctypes.windll.shlwapi.AssocQueryStringW(
+            0x400,  # ASSOCF_INIT_IGNOREUNKNOWN
+            2,  # ASSOCSTR_EXECUTABLE
+            ext,
+            "open",
+            None,
+            ctypes.byref(size),
+        )
+        return hr in (0, 1) and size.value > 1  # S_OK / S_FALSE (taille seule demandée)
+    except Exception:
+        return False
+
+
+def make_app_icon() -> Image.Image:
     ico = Image.new("RGB", (64, 64), (20, 20, 20))
     d = ImageDraw.Draw(ico)
     d.rectangle((4, 14, 60, 50), outline=(255, 140, 0), width=3)
     d.text((14, 25), "G15", fill=(255, 140, 0))
+    return ico
+
+
+def create_tray_icon(app: G15App):
+    ico = make_app_icon()
     menu = pystray.Menu(
         pystray.MenuItem("Page suivante", lambda icon, item: app.next_page()),
+        pystray.MenuItem("Réglages…", lambda icon, item: SettingsWindow.open(app)),
+        pystray.MenuItem("Modifier config.toml…", lambda icon, item: app.edit_config_file()),
         pystray.MenuItem("Recharger config.toml", lambda icon, item: app.reload_config()),
         pystray.MenuItem("Recalibrer les boutons", lambda icon, item: app.hw.start_calibration()),
         pystray.MenuItem("Quitter G15 HUD", app.stop),

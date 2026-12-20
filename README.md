@@ -76,7 +76,7 @@ pythonw g15_dashboard.py
 ```
 
 Two local files (ignored by Git) are created on first run:
-* **`config.toml`**: FPS, Wi-Fi/Ethernet priority, 3 ping hosts, fallback weather city when on VPN, and fullscreen hide delays. Can be reloaded live via right-click on the System Tray icon -> **Recharger config.toml** *(Reload config.toml)*.
+* **`config.toml`**: FPS, Wi-Fi/Ethernet priority, 3 ping hosts (`address = "auto"` = default gateway detected automatically), fixed weather city (`city = "Lyon"` or `"Lyon, FR"`, takes precedence over Geo-IP), fallback weather city when on VPN, and fullscreen hide delays. Right-click the System Tray icon -> **Réglages…** *(Settings)* opens an editor window (Apply = saved and applied live), and **Modifier config.toml…** *(Edit config.toml)* opens it in your default `.toml` editor (Notepad if none): every save is reloaded automatically (an invalid file is reported on the LCD and the running configuration is kept).
 * **`g15_keymap.json`**: 5-button layout (preconfigured for the **G15 v2**). On a **G15 v1** (`046d:c222`), right-click the System Tray icon -> **Recalibrer les boutons** *(Recalibrate buttons)* and follow the LCD prompts.
 
 ---
@@ -102,11 +102,12 @@ Two local files (ignored by Git) are created on first run:
 
 ## Network & Privacy
 
-No telemetry, no accounts, and nothing is sent to the author. The script only makes three background network requests:
+No telemetry, no accounts, and nothing is sent to the author. The script only makes these background network requests:
 
-* **ICMP Pings** every `10 s` (`ping_interval_sec`) to the 3 hosts in `config.toml` (`192.168.1.1`, `1.1.1.1`, `8.8.8.8` by default).
+* **ICMP Pings** every `10 s` (`ping_interval_sec`) to the 3 hosts in `config.toml` (default gateway detected with `auto`, `1.1.1.1`, `8.8.8.8` by default).
 * **`https://ipwho.is/`** (fallback `https://api.ipify.org`) every `10 min` (`refresh_minutes`, plus on VPN changes or manual `PING!` / `MAJ`), with `User-Agent: G15-HUD/0.2.0`: shares your **public IP** with that service to show your WAN IP (screen 6) and get your city when off-VPN (screen 7). *Note: this call still runs on VPN or with `auto_detect_ip = false` so screen 6 keeps your public IP up to date, while weather switches to the fallback city from `config.toml`.*
-* **`https://api.open-meteo.com/v1/forecast`** every `10 min` with latitude/longitude only (from Geo-IP off-VPN, or `fallback_lat`/`fallback_lon` on VPN or if `auto_detect_ip = false`).
+* **`https://api.open-meteo.com/v1/forecast`** every `10 min` with latitude/longitude only (from `city`, Geo-IP off-VPN, or `fallback_lat`/`fallback_lon` on VPN or if `auto_detect_ip = false`).
+* **`https://geocoding-api.open-meteo.com/v1/search`** only when `city` is set: sends that city name once (result kept in memory until the city changes or the app restarts).
 
 ---
 
